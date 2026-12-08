@@ -1,6 +1,7 @@
 out/
 *.pkg.tar.zst
 *.db
+!modprobed.db
 *.db.tar.zst
 *.files
 *.files.tar.zst
