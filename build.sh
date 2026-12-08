@@ -25,29 +25,68 @@ su - builder -c "git clone --depth=1 https://aur.archlinux.org/linux-pf.git ${BU
 
 cd "${BUILD_DIR}/linux-pf"
 
-echo "==> Injecting localmodconfig into PKGBUILD..."
+REV=$(grep -E '^_rev=' PKGBUILD | cut -d= -f2 | tr -d "\"'")
+if [[ -z "${REV}" ]]; then
+  echo "ERROR: Could not extract _rev from PKGBUILD"
+  exit 1
+fi
+echo "==> Target pf-kernel commit: ${REV}"
+
+echo "==> Patching PKGBUILD (shallow git source + localmodconfig)..."
 python3 - <<'PY'
+import re
 from pathlib import Path
 
 pkgbuild_path = Path("PKGBUILD")
 text = pkgbuild_path.read_text()
 
+# 1. Remove Codeberg archive URL (prone to HTTP 504 on large tarballs) and its SKIP checksum
+text_new, n1 = re.subn(
+    r"source=\(\s*https://codeberg\.org/pf-kernel/linux/archive/\$\{_rev\}\.tar\.gz\s+",
+    "source=(",
+    text,
+    count=1,
+)
+text_new, n2 = re.subn(
+    r"b2sums=\(\s*SKIP\s+",
+    "b2sums=(",
+    text_new,
+    count=1,
+)
+if n1 != 1 or n2 != 1:
+    raise SystemExit(f"ERROR: Failed to patch source/b2sums (n1={n1}, n2={n2})")
+
+# 2. Inject localmodconfig after make olddefconfig and silence huge config diff
 target = "\tmake olddefconfig"
 replacement = (
     "\tmake olddefconfig\n"
     '\techo "Applying localmodconfig using /work/modprobed.db..."\n'
     '\t(set +o pipefail; yes "" | make LSMOD=/work/modprobed.db localmodconfig)\n'
 )
-
-if target not in text:
+if target not in text_new:
     raise SystemExit("ERROR: Expected 'make olddefconfig' not found in PKGBUILD")
 
-text = text.replace(target, replacement, 1)
-pkgbuild_path.write_text(text)
+text_new = text_new.replace(target, replacement, 1)
+text_new = text_new.replace("\tdiff -u ../config .config || :", "\t# diff suppressed after localmodconfig")
+
+pkgbuild_path.write_text(text_new)
 PY
 
-echo "==> Resulting prepare() section:"
+echo "==> Resulting source/b2sums and prepare():"
+grep -E '^(source|b2sums)=' PKGBUILD
 awk '/^prepare\(\)/,/^}/' PKGBUILD
+
+echo "==> Fetching pf-kernel source via shallow git fetch (avoiding Codeberg archive 504)..."
+su - builder -c "
+  set -euo pipefail
+  mkdir -p ${BUILD_DIR}/linux-pf/src/linux
+  cd ${BUILD_DIR}/linux-pf/src/linux
+  git init -q
+  git remote add origin https://codeberg.org/pf-kernel/linux.git
+  git fetch --depth=1 origin ${REV}
+  git checkout -q --detach FETCH_HEAD
+  rm -rf .git
+"
 
 echo "==> Building linux-pf (KBUILD_X86_64_ISA_LEVEL=${ISA_LEVEL})..."
 su - builder -c "cd ${BUILD_DIR}/linux-pf && export KBUILD_X86_64_ISA_LEVEL=${ISA_LEVEL} && makepkg -s --noconfirm"
