@@ -1,0 +1,121 @@
+name: Build custom linux-pf
+
+on:
+  schedule:
+    # Check AUR every 6 hours
+    - cron: '0 */6 * * *'
+  push:
+    branches: [main]
+    paths:
+      - 'modprobed.db'
+      - 'build.sh'
+      - '.github/workflows/build.yml'
+  workflow_dispatch:
+    inputs:
+      force_build:
+        description: 'Force rebuild even if AUR version has not changed'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: build-linux-pf
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      aur_version: ${{ steps.ver.outputs.aur_version }}
+      should_build: ${{ steps.ver.outputs.should_build }}
+    steps:
+      - name: Compare AUR version with published release
+        id: ver
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          AUR_VERSION=$(curl -fsSL "https://aur.archlinux.org/rpc/v5/info?arg[]=linux-pf" | jq -r '.results[0].Version')
+          if [[ -z "${AUR_VERSION}" || "${AUR_VERSION}" == "null" ]]; then
+            echo "Failed to fetch linux-pf version from AUR RPC"
+            exit 1
+          fi
+
+          BUILT_VERSION=$(curl -fsSL "https://github.com/${{ github.repository }}/releases/download/repo/version.txt" 2>/dev/null | tr -d '\r\n' || echo "none")
+
+          echo "AUR version:   ${AUR_VERSION}"
+          echo "Built version: ${BUILT_VERSION}"
+          echo "aur_version=${AUR_VERSION}" >> "$GITHUB_OUTPUT"
+
+          if [[ "${{ github.event_name }}" == "push" || "${{ inputs.force_build }}" == "true" || "${AUR_VERSION}" != "${BUILT_VERSION}" ]]; then
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Up to date. Skipping build."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free up disk space on runner
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          docker system prune -af || true
+          df -h
+
+      - name: Build linux-pf inside Arch Linux container
+        run: |
+          chmod +x build.sh
+          docker run --rm \
+            -v "${PWD}:/work" \
+            -e KBUILD_X86_64_ISA_LEVEL=4 \
+            archlinux:base-devel \
+            bash /work/build.sh
+
+      - name: Publish packages to GitHub Release (repo tag)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="repo"
+          BUILT_VER=$(cat out/version.txt)
+          BUILD_DATE=$(date -u +"%Y-%m-%d %H:%M:%S UTC")
+
+          if ! gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release create "${TAG}" \
+              --title "Arch Linux Custom Repository (linux-pf)" \
+              --notes "Latest version: \`${BUILT_VER}\` (built ${BUILD_DATE})"
+          fi
+
+          # List existing .pkg.tar.zst assets before upload
+          OLD_PKGS=$(gh release view "${TAG}" --json assets --jq '.assets[].name | select(endswith(".pkg.tar.zst"))' || true)
+
+          # Upload new packages first, then update DB files
+          gh release upload "${TAG}" out/*.pkg.tar.zst --clobber
+          gh release upload "${TAG}" \
+            out/linux-pf-custom.db \
+            out/linux-pf-custom.db.tar.zst \
+            out/linux-pf-custom.files \
+            out/linux-pf-custom.files.tar.zst \
+            out/version.txt \
+            --clobber
+
+          # Remove superseded package files
+          NEW_PKGS=$(cd out && ls -1 *.pkg.tar.zst)
+          for old in ${OLD_PKGS}; do
+            if ! echo "${NEW_PKGS}" | grep -qx "${old}"; then
+              echo "Removing old asset: ${old}"
+              gh release delete-asset "${TAG}" "${old}" --yes || true
+            fi
+          done
+
+          gh release edit "${TAG}" \
+            --notes "Latest version: \`${BUILT_VER}\` (built ${BUILD_DATE})\n\nOptimized for x86-64-v4 (Ryzen 7 7840HS / Zen 4) + localmodconfig."
