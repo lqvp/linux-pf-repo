@@ -74,6 +74,12 @@ jobs:
             ccache-linux-pf-${{ hashFiles('build.sh', 'modprobed.db') }}-
             ccache-linux-pf-
 
+      - name: Cache pf-kernel Git objects
+        uses: actions/cache@v4
+        with:
+          path: .pf-kernel-objects
+          key: pf-kernel-objects-v1-${{ needs.check.outputs.aur_version }}
+
       - name: Build linux-pf inside Arch Linux container
         run: |
           chmod +x build.sh

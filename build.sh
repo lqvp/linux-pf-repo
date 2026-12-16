@@ -26,8 +26,8 @@ su - builder -c "git clone --depth=1 https://aur.archlinux.org/linux-pf.git ${BU
 cd "${BUILD_DIR}/linux-pf"
 
 REV=$(grep -E '^_rev=' PKGBUILD | cut -d= -f2 | tr -d "\"'")
-if [[ -z "${REV}" ]]; then
-  echo "ERROR: Could not extract _rev from PKGBUILD"
+if [[ ! "${REV}" =~ ^[0-9a-f]{40}$ ]]; then
+  echo "ERROR: Expected a full pf-kernel commit in PKGBUILD"
   exit 1
 fi
 echo "==> Target pf-kernel commit: ${REV}"
@@ -113,14 +113,25 @@ grep -E '^(source|b2sums)=' PKGBUILD
 awk '/^prepare\(\)/,/^}/' PKGBUILD
 
 MAJOR_MINOR=$(echo "${AUR_VER}" | grep -oE '^[0-9]+\.[0-9]+' || true)
-echo "==> Fetching pf-kernel source (GitHub torvalds/linux base + Codeberg delta)..."
-runuser -u builder -- bash -euo pipefail -s "${BUILD_DIR}" "${MAJOR_MINOR}" "${REV}" <<'FETCH_EOF'
+OBJECT_CACHE=/work/.pf-kernel-objects
+mkdir -p "${OBJECT_CACHE}"
+chown -R builder:builder "${OBJECT_CACHE}"
+echo "==> Preparing pf-kernel source..."
+runuser -u builder -- bash -euo pipefail -s "${BUILD_DIR}" "${MAJOR_MINOR}" "${REV}" "${OBJECT_CACHE}" <<'FETCH_EOF'
   BUILD_DIR="$1"
   MAJOR_MINOR="$2"
   REV="$3"
   mkdir -p "${BUILD_DIR}/linux-pf/src/linux"
   cd "${BUILD_DIR}/linux-pf/src/linux"
   git init -q
+  OBJECT_CACHE="$4"
+  # The AUR version is only a cache hint. Require the exact PKGBUILD commit.
+  if [[ -d "${OBJECT_CACHE}/pack" ]] && GIT_OBJECT_DIRECTORY="${OBJECT_CACHE}" git checkout -q --detach "${REV}"; then
+    echo "==> Reused cached pf-kernel objects for ${REV}"
+    rm -rf .git
+    exit 0
+  fi
+
   git remote add upstream https://github.com/torvalds/linux.git
   git remote add origin https://codeberg.org/pf-kernel/linux.git
 
@@ -140,9 +151,11 @@ runuser -u builder -- bash -euo pipefail -s "${BUILD_DIR}" "${MAJOR_MINOR}" "${R
 
   echo "==> Fetching pf-kernel delta from Codeberg (${REV})..."
   git fetch --depth=1 --no-tags origin "${REV}"
-  git checkout -q --detach FETCH_HEAD
+  git checkout -q --force --detach "${REV}"
+  cp -rf .git/objects/. "${OBJECT_CACHE}/"
   rm -rf .git
 FETCH_EOF
+chmod -R a+rX "${OBJECT_CACHE}"
 
 echo "==> Building linux-pf (KBUILD_X86_64_ISA_LEVEL=${ISA_LEVEL})..."
 mkdir -p /work/.ccache
