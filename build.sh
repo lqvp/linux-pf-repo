@@ -5,7 +5,7 @@ REPO_NAME="linux-pf-custom"
 ISA_LEVEL="${KBUILD_X86_64_ISA_LEVEL:-4}"
 
 echo "==> Updating Arch container and installing build prerequisites..."
-pacman -Syu --noconfirm --needed base-devel git sudo python
+pacman -Syu --noconfirm --needed base-devel git sudo python clang lld llvm
 
 # Create unprivileged builder user for makepkg
 if ! id -u builder &>/dev/null; then
@@ -62,12 +62,16 @@ replacement = (
     "\tmake olddefconfig\n"
     '\techo "Applying localmodconfig using /work/modprobed.db..."\n'
     '\t(set +o pipefail; yes "" | make LSMOD=/work/modprobed.db localmodconfig)\n'
+    '\techo "Enabling Clang ThinLTO..."\n'
+    '\tscripts/config --disable LTO_NONE --enable LTO_CLANG_THIN\n'
+    '\tmake olddefconfig\n'
 )
 if target not in text_new:
     raise SystemExit("ERROR: Expected 'make olddefconfig' not found in PKGBUILD")
 
 text_new = text_new.replace(target, replacement, 1)
 text_new = text_new.replace("\tdiff -u ../config .config || :", "\t# diff suppressed after localmodconfig")
+text_new = text_new.replace("ZSTD_CLEVEL=19", "ZSTD_CLEVEL=3")
 
 pkgbuild_path.write_text(text_new)
 PY
@@ -89,7 +93,7 @@ su - builder -c "
 "
 
 echo "==> Building linux-pf (KBUILD_X86_64_ISA_LEVEL=${ISA_LEVEL})..."
-su - builder -c "cd ${BUILD_DIR}/linux-pf && export KBUILD_X86_64_ISA_LEVEL=${ISA_LEVEL} && makepkg -s --noconfirm"
+su - builder -c "cd ${BUILD_DIR}/linux-pf && export LLVM=1 LLVM_IAS=1 KCFLAGS=\"-mtune=znver4\" KBUILD_X86_64_ISA_LEVEL=${ISA_LEVEL} && makepkg -s --noconfirm"
 
 echo "==> Collecting packages and generating pacman repository database..."
 OUT_DIR="/work/out"
