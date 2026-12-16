@@ -72,6 +72,15 @@ jobs:
           docker system prune -af || true
           df -h
 
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ccache-linux-pf-${{ hashFiles('build.sh', 'modprobed.db') }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-linux-pf-${{ hashFiles('build.sh', 'modprobed.db') }}-
+            ccache-linux-pf-
+
       - name: Build linux-pf inside Arch Linux container
         run: |
           chmod +x build.sh
