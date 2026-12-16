@@ -5,7 +5,7 @@ REPO_NAME="linux-pf-custom"
 ISA_LEVEL="${KBUILD_X86_64_ISA_LEVEL:-4}"
 
 echo "==> Updating Arch container and installing build prerequisites..."
-pacman -Syu --noconfirm --needed base-devel git sudo python clang lld llvm
+pacman -Syu --noconfirm --needed base-devel git sudo python clang lld llvm ccache
 
 # Create unprivileged builder user for makepkg
 if ! id -u builder &>/dev/null; then
@@ -119,7 +119,29 @@ su - builder -c "
 "
 
 echo "==> Building linux-pf (KBUILD_X86_64_ISA_LEVEL=${ISA_LEVEL})..."
-su - builder -c "cd ${BUILD_DIR}/linux-pf && export LLVM=1 LLVM_IAS=1 KCFLAGS=\"-mtune=znver4\" KBUILD_X86_64_ISA_LEVEL=${ISA_LEVEL} && makepkg -s --noconfirm"
+mkdir -p /work/.ccache
+chown -R builder:builder /work/.ccache
+
+su - builder -c "
+  set -euo pipefail
+  cd ${BUILD_DIR}/linux-pf
+  export PATH=\"/usr/lib/ccache/bin:\$PATH\"
+  export CCACHE_DIR=/work/.ccache
+  export CCACHE_MAXSIZE=3G
+  export CCACHE_COMPRESS=1
+  export CCACHE_COMPRESSLEVEL=3
+  export CCACHE_SLOPPINESS=random_seed,time_macros,include_file_mtime,include_file_ctime
+  export SOURCE_DATE_EPOCH=0
+  export LLVM=1
+  export LLVM_IAS=1
+  export KCFLAGS=\"-mtune=znver4\"
+  export KBUILD_X86_64_ISA_LEVEL=${ISA_LEVEL}
+  ccache --zero-stats
+  makepkg -s --noconfirm
+  echo '==> ccache statistics:'
+  ccache -s
+"
+chmod -R a+rX /work/.ccache
 
 echo "==> Collecting packages and generating pacman repository database..."
 OUT_DIR="/work/out"
