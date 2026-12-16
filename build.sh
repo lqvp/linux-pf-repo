@@ -5,7 +5,7 @@ REPO_NAME="linux-pf-custom"
 ISA_LEVEL="${KBUILD_X86_64_ISA_LEVEL:-4}"
 
 echo "==> Updating Arch container and installing build prerequisites..."
-pacman -Syu --noconfirm --needed base-devel git sudo python
+pacman -Syu --noconfirm --needed base-devel git sudo python clang lld llvm
 
 # Create unprivileged builder user for makepkg
 if ! id -u builder &>/dev/null; then
@@ -32,7 +32,12 @@ if [[ -z "${REV}" ]]; then
 fi
 echo "==> Target pf-kernel commit: ${REV}"
 
-echo "==> Patching PKGBUILD (shallow git source + localmodconfig)..."
+# Capture upstream AUR version before appending local pkgrel suffix (for version.txt check)
+AUR_VER=$(grep -E '^pkgver=' PKGBUILD | cut -d= -f2 | tr -d "\"'")
+AUR_REL=$(grep -E '^pkgrel=' PKGBUILD | cut -d= -f2 | tr -d "\"'")
+CUSTOM_REL_SUFFIX="1"
+
+echo "==> Patching PKGBUILD (shallow git source + localmodconfig + Clang ThinLTO + DKMS deps)..."
 python3 - <<'PY'
 import re
 from pathlib import Path
@@ -62,12 +67,37 @@ replacement = (
     "\tmake olddefconfig\n"
     '\techo "Applying localmodconfig using /work/modprobed.db..."\n'
     '\t(set +o pipefail; yes "" | make LSMOD=/work/modprobed.db localmodconfig)\n'
+    '\techo "Enabling Clang ThinLTO..."\n'
+    '\tscripts/config --disable LTO_NONE --enable LTO_CLANG_THIN\n'
+    '\tmake olddefconfig\n'
+    '\tgrep -q "^CONFIG_LTO_CLANG_THIN=y$" .config || { echo "ERROR: LTO_CLANG_THIN not enabled"; exit 1; }\n'
+    '\tgrep -q "^CONFIG_DEBUG_INFO_BTF=y$" .config || { echo "ERROR: DEBUG_INFO_BTF disabled"; exit 1; }\n'
+    '\tgrep -q "^CONFIG_SCHED_CLASS_EXT=y$" .config || { echo "ERROR: SCHED_CLASS_EXT disabled"; exit 1; }\n'
 )
 if target not in text_new:
     raise SystemExit("ERROR: Expected 'make olddefconfig' not found in PKGBUILD")
 
 text_new = text_new.replace(target, replacement, 1)
 text_new = text_new.replace("\tdiff -u ../config .config || :", "\t# diff suppressed after localmodconfig")
+text_new = text_new.replace("ZSTD_CLEVEL=19", "ZSTD_CLEVEL=3")
+
+# 3. Append custom local pkgrel suffix so pacman -Syu upgrades over stock AUR pkgrel
+text_new, n_rel = re.subn(
+    r"^(pkgrel=[^\n]+)$",
+    r"\1.1",
+    text_new,
+    count=1,
+    flags=re.MULTILINE,
+)
+if n_rel != 1:
+    raise SystemExit(f"ERROR: Failed to bump pkgrel (n_rel={n_rel})")
+
+# 4. Ensure linux-pf-headers depends on clang/lld/llvm so DKMS works on Clang-built kernels
+hdr_old = "depends=(binutils glibc libelf libgcc openssl pahole xxhash zlib zstd)"
+hdr_new = "depends=(binutils clang glibc libelf libgcc lld llvm openssl pahole xxhash zlib zstd)"
+if hdr_old not in text_new:
+    raise SystemExit("ERROR: Expected _package-headers depends line not found in PKGBUILD")
+text_new = text_new.replace(hdr_old, hdr_new, 1)
 
 pkgbuild_path.write_text(text_new)
 PY
@@ -89,7 +119,7 @@ su - builder -c "
 "
 
 echo "==> Building linux-pf (KBUILD_X86_64_ISA_LEVEL=${ISA_LEVEL})..."
-su - builder -c "cd ${BUILD_DIR}/linux-pf && export KBUILD_X86_64_ISA_LEVEL=${ISA_LEVEL} && makepkg -s --noconfirm"
+su - builder -c "cd ${BUILD_DIR}/linux-pf && export LLVM=1 LLVM_IAS=1 KCFLAGS=\"-mtune=znver4\" KBUILD_X86_64_ISA_LEVEL=${ISA_LEVEL} && makepkg -s --noconfirm"
 
 echo "==> Collecting packages and generating pacman repository database..."
 OUT_DIR="/work/out"
@@ -106,9 +136,7 @@ rm -f "${REPO_NAME}.db" "${REPO_NAME}.files"
 cp "${REPO_NAME}.db.tar.zst" "${REPO_NAME}.db"
 cp "${REPO_NAME}.files.tar.zst" "${REPO_NAME}.files"
 
-# Record the built AUR version
-AUR_VER=$(grep -E '^pkgver=' "${BUILD_DIR}/linux-pf/PKGBUILD" | cut -d= -f2 | tr -d "\"'")
-AUR_REL=$(grep -E '^pkgrel=' "${BUILD_DIR}/linux-pf/PKGBUILD" | cut -d= -f2 | tr -d "\"'")
+# Record the upstream AUR version (without local pkgrel suffix) so scheduled CI does not loop
 echo "${AUR_VER}-${AUR_REL}" > "${OUT_DIR}/version.txt"
 
 ls -lh "${OUT_DIR}"
