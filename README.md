@@ -11,7 +11,7 @@ Custom Arch Linux pacman repository for `linux-pf` + `linux-pf-headers`, automat
 ```ini
 [linux-pf-custom]
 SigLevel = Optional TrustAll
-Server = https://github.com/lqvp/linux-pf-repo/releases/download/repo
+Server = https://github.com/salmon-cream/linux-pf-repo/releases/download/repo
 ```
 
 ## Updating `modprobed.db`

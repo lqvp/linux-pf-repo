@@ -70,9 +70,15 @@ replacement = (
     '\techo "Enabling Clang ThinLTO..."\n'
     '\tscripts/config --disable LTO_NONE --enable LTO_CLANG_THIN\n'
     '\tmake olddefconfig\n'
-    '\tgrep -q "^CONFIG_LTO_CLANG_THIN=y$" .config || { echo "ERROR: LTO_CLANG_THIN not enabled"; exit 1; }\n'
-    '\tgrep -q "^CONFIG_DEBUG_INFO_BTF=y$" .config || { echo "ERROR: DEBUG_INFO_BTF disabled"; exit 1; }\n'
-    '\tgrep -q "^CONFIG_SCHED_CLASS_EXT=y$" .config || { echo "ERROR: SCHED_CLASS_EXT disabled"; exit 1; }\n'
+    '\techo "Regenerating auto.conf / autoconf.h from final .config..."\n'
+    '\trm -rf include/config include/generated\n'
+    '\tmake syncconfig\n'
+    '\tgrep -q "^CONFIG_LTO_CLANG_THIN=y$" include/config/auto.conf || { echo "ERROR: LTO_CLANG_THIN not active in auto.conf"; exit 1; }\n'
+    '\tgrep -q "^CONFIG_DEBUG_INFO_BTF=y$" include/config/auto.conf || { echo "ERROR: DEBUG_INFO_BTF disabled in auto.conf"; exit 1; }\n'
+    '\tgrep -q "^CONFIG_SCHED_CLASS_EXT=y$" include/config/auto.conf || { echo "ERROR: SCHED_CLASS_EXT disabled in auto.conf"; exit 1; }\n'
+    '\tMOD_COUNT=$(grep -c "=m$" include/config/auto.conf || true)\n'
+    '\techo "Active modules in auto.conf: ${MOD_COUNT}"\n'
+    '\tif [[ "${MOD_COUNT}" -gt 1000 ]]; then echo "ERROR: Too many modules (${MOD_COUNT}) in auto.conf"; exit 1; fi\n'
 )
 if target not in text_new:
     raise SystemExit("ERROR: Expected 'make olddefconfig' not found in PKGBUILD")
