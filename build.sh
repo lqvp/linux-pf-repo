@@ -112,17 +112,37 @@ echo "==> Resulting source/b2sums and prepare():"
 grep -E '^(source|b2sums)=' PKGBUILD
 awk '/^prepare\(\)/,/^}/' PKGBUILD
 
-echo "==> Fetching pf-kernel source via shallow git fetch (avoiding Codeberg archive 504)..."
-su - builder -c "
-  set -euo pipefail
-  mkdir -p ${BUILD_DIR}/linux-pf/src/linux
-  cd ${BUILD_DIR}/linux-pf/src/linux
+MAJOR_MINOR=$(echo "${AUR_VER}" | grep -oE '^[0-9]+\.[0-9]+' || true)
+echo "==> Fetching pf-kernel source (GitHub torvalds/linux base + Codeberg delta)..."
+runuser -u builder -- bash -euo pipefail -s "${BUILD_DIR}" "${MAJOR_MINOR}" "${REV}" <<'FETCH_EOF'
+  BUILD_DIR="$1"
+  MAJOR_MINOR="$2"
+  REV="$3"
+  mkdir -p "${BUILD_DIR}/linux-pf/src/linux"
+  cd "${BUILD_DIR}/linux-pf/src/linux"
   git init -q
+  git remote add upstream https://github.com/torvalds/linux.git
   git remote add origin https://codeberg.org/pf-kernel/linux.git
-  git fetch --depth=1 origin ${REV}
+
+  # Seed object store from fast GitHub mirror (vX.Y if released, else latest vX.Y-rc*)
+  BASE_TAG=""
+  if [[ -n "${MAJOR_MINOR}" ]]; then
+    if git ls-remote --exit-code --tags upstream "refs/tags/v${MAJOR_MINOR}" >/dev/null 2>&1; then
+      BASE_TAG="refs/tags/v${MAJOR_MINOR}"
+    else
+      BASE_TAG=$(git ls-remote --tags --sort=-v:refname upstream "refs/tags/v${MAJOR_MINOR}-rc*" 2>/dev/null | awk '!/\^\{\}$/ {print $2; exit}' || true)
+    fi
+  fi
+  if [[ -n "${BASE_TAG}" ]]; then
+    echo "==> Seeding base objects from GitHub torvalds/linux (${BASE_TAG})..."
+    git fetch --depth=1 --no-tags upstream "${BASE_TAG}:${BASE_TAG}" || echo "WARNING: GitHub seed fetch failed; falling back to Codeberg"
+  fi
+
+  echo "==> Fetching pf-kernel delta from Codeberg (${REV})..."
+  git fetch --depth=1 --no-tags origin "${REV}"
   git checkout -q --detach FETCH_HEAD
   rm -rf .git
-"
+FETCH_EOF
 
 echo "==> Building linux-pf (KBUILD_X86_64_ISA_LEVEL=${ISA_LEVEL})..."
 mkdir -p /work/.ccache
